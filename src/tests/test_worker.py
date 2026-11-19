@@ -226,8 +226,6 @@ class WorkerFixture(unittest.TestCase):
             )
         if args == ["git", "remote", "get-url", "origin"]:
             return self.clone_url + "\n"
-        if args[:2] == ["codex", "--version"]:
-            return "codex-cli 0.166.0"
         if args[:2] == ["git", "clone"]:
             args = [*args]
             args[args.index(self.clone_url)] = str(self.origin)
@@ -580,7 +578,6 @@ class WorkerTests(WorkerFixture):
     def test_missing_factory_configuration_stops_before_agent(self):
         with (
             patch.object(self.task, "CODEX_CONFIG", self.root / "missing.toml"),
-            patch.object(self.task, "capture", return_value="codex-cli 0.166.0"),
             patch.object(self.task, "run_agent") as agent,
             self.assertRaisesRegex(ValueError, "factory Codex configuration"),
         ):

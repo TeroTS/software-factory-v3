@@ -176,11 +176,8 @@ def prepare_repository(job, env, secrets):
     return repository, branch
 
 
-# Enforce the pinned Codex invocation for this Job/branch; propagate process failure.
+# Invoke the image-installed Codex for this Job/branch; require factory policy and propagate process failure.
 def invoke_agent(job, repository, branch, env, secrets, *, prompt=None, options=()):
-    version = capture(["codex", "--version"], repository, env).strip()
-    if version != "codex-cli 0.166.0":
-        raise ValueError("Unexpected pinned Codex version")
     if not CODEX_CONFIG.is_file():
         raise ValueError("Missing factory Codex configuration")
     args = [
