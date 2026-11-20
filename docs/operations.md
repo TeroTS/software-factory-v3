@@ -1,97 +1,100 @@
-# Operations and limits
+# Operations
 
-## Startup and configuration
+## Operating envelope
+Operator-led PoC, not a production scheduler or untrusted-code service. Jobs publish
+and automatically merge. Deployment, inference, and GitHub writes each need separate
+authorization; code/local simulations do not establish deployment health.
 
-Deploy artifact storage before the image, then deploy the Standard workflow with
-an explicit current-source `SUCCESSFUL/ACTIVE` image-version pin. The build
-snapshot starts only the lifecycle listener; it captures no Job or GitHub token.
-Ready returns 200; validate tests local tools and workspace-write sandbox
-execution without credentials/inference. Runtime `run` alone starts work.
+- Keep one dispatcher invocation at a time: claims are unconditional/non-atomic;
+  infrastructure does not enforce a global lock.
+- Queue must fit the first base-table query page (1 MB evaluated data), including
+  completed entries. Strong consistency/filtering does not supply pagination.
+- No overlapping direct tests: quiesce ingress and confirm queue state yourself.
+  Live-tool idle checks cover workflows/VMs, not queue emptiness.
+- Repository/scripts are trusted with credentials and Docker. GitHub signature
+  authenticates delivery, not issue-author authority to spend money or merge.
+- No delivery deduplication: redelivery can create another billable Job. No automatic
+  failure release, skip, reset, whole-Job retry, or conflict repair exists.
 
-| Setting | Scope and source |
+## Startup dependencies and ordering
+
+Local setup/checks precede live action. Artifact storage precedes source publishing/
+image build; ready/validate hooks precede activation. Privately populate GitHub token,
+confirm scripts/merge policy, then deploy workflow with verified current-source active
+image and private webhook signing parameter. First creation requires a separate private
+parameter step: [deployment order](live-running.md#deployment-order). Enable ingress only
+after readiness/approval. On resume supervisor starts Docker; worker waits up to 45 seconds.
+
+## Configuration and trust surfaces
+
+| Surface | Settings / source of authority |
 | --- | --- |
-| `AuthorizedRepository`, `PrTargetBranch` | Image CDK parameters; defaults are `TeroTS/factory-smoke-test` and `main`. Supply runtime `AUTHORIZED_REPOSITORY` / `PR_TARGET_BRANCH` to worker, receiver, and dispatcher. |
-| `GITHUB_SECRET_ARN` | Deployment-owned repository-scoped token secret; manually populated, never selected by Job input. |
-| `ImageVersion` | Required workflow CDK parameter, explicit `major.minor` verified pin. |
-| `WebhookSigningSecret` | NoEcho workflow parameter supplied privately; receiver receives `WEBHOOK_SECRET`. |
-| `JOB_TABLE_NAME`, `STATE_MACHINE_ARN` | Infrastructure supplies queue/workflow identities to ingress components. |
-| `AWS_ACCOUNT_ID`, `AWS_REGION`, `AWS_PROFILE` | Operator environment selects deployment account/Region and profile; live tools also accept `--profile`. Account/Region have no fixed defaults. CDK supplies the image's runtime Region; ingress Lambdas use AWS's runtime Region. |
-| `WORKSPACE` | Image/runtime setting; defaults to `/workspace`. |
-| Model, sandbox, approval settings | Root-owned [managed Codex policy](../image/managed_config.toml): pinned Bedrock model, workspace-write/network access, never interactive approval, web search disabled. |
+| Operator | `AWS_ACCOUNT_ID`, `AWS_REGION`, `AWS_PROFILE` or `--profile`; [tools](../src/tools/live.py) check STS account. |
+| Image authorization | `AuthorizedRepository`, `PrTargetBranch` default to demo repository/`main`; [image stack](../src/infra/image_stack.py). |
+| Runtime/ingress | `AUTHORIZED_REPOSITORY`, `PR_TARGET_BRANCH`, `GITHUB_SECRET_ARN`; ingress also `JOB_TABLE_NAME`, dispatcher `STATE_MACHINE_ARN`; [image stack](../src/infra/image_stack.py), [ingress](../src/infra/ingress.py). |
+| Signing | Stack `WebhookSigningSecret` becomes receiver `WEBHOOK_SECRET`, matching GitHub; [ingress](../src/infra/ingress.py). |
+| Image pin | Explicit major.minor `ImageVersion`, exact-source verification; [stack](../src/infra/workflow_stack.py), [guard](../src/tools/verify_image.py). |
+| Model/sandbox | Provider/model, workspace-write, network, no interactive approvals, disabled web search, inherited subprocess environment; [policy](../image/managed_config.toml). |
+| Tools/skills | ARM64, Python 3.13, pinned SDK/tools, explicit bundle; [Dockerfile](../image/Dockerfile), [skills](factory-skills.md). |
+| Local-only endpoints | `LOCAL_AWS_ENDPOINT`/`LOCAL_GITHUB_ENDPOINT` only as fixed paired emulator addresses, not live overrides; [config](../src/utils/job_utils.py), [Compose](../compose.floci.yaml). |
 
-[Image](../src/infra/image_stack.py), [workflow stack](../src/infra/workflow_stack.py),
-and [ingress](../src/infra/ingress.py) are the configuration authority.
-IAM model ARNs are derived from the packaged managed policy, keeping permissions
-aligned with the worker's selected model. The selected US inference profile retains
-an explicit model-routing IAM allowlist (`us-east-1`, `us-east-2`, `us-west-2`),
-independent of deployment Region.
-Review that list when changing the model/profile; configurable deployment does
-not imply the services or profile are available in every Region.
-`LOCAL_AWS_ENDPOINT` / `LOCAL_GITHUB_ENDPOINT` are paired fixed test-fixture
-settings accepted by shared ingress utilities, not production endpoints. The
-local dispatcher fixture supplies its AWS SDK endpoint separately.
+Job cannot choose authorization, target, model, secret, or role. Scripts run outside
+Codex sandbox with token/runtime-role access. `factory` Docker socket access is root-
+equivalent inside VM; root-owned policy/skills do not defend against malicious scripts.
+Review is read-only by instruction/Git checks, not OS enforcement: managed workspace-
+write overrides CLI sandbox selection. Persistent changes are detected, temporary
+edits/ignored files are not. Full gates/trust limits: [contracts](contracts.md).
 
-## Trust and operating assumptions
+## Logging and monitoring
 
-- Run one dispatcher at a time with a demonstration queue fitting the first
-  DynamoDB query page (1 MB). Neither atomic claims nor deployment concurrency
-  controls/pagination enforce this. Do not overlap direct tests and webhook work.
-- A valid webhook signature authenticates delivery, not issue-author authority.
-  Issue text requests executable, potentially billable work; duplicate delivery
-  is not deduplicated. Enable only for the trusted repository/use case.
-- Repository scripts run with the runtime role and scoped GitHub token. Codex
-  sandboxing does not remove that access. Changing repository authorization needs
-  explicit trust/token-scoping review, not just a different Job payload.
-- A worker gate authorizes only a fresh exact-reviewed-head merge-commit request.
-  GitHub protection/required checks remain authoritative; no admin or auto-merge
-  bypass, human-review requirement, or factory-specific check policy is added.
-- Review is heuristic. Git checks detect persistent candidate mutation, not edits
-  later undone or ignored files. Completion trusts matching GitHub merged PR state,
-  not proof of correctness, merge parent structure, or current target ancestry.
+- **Stack outputs:** `FactoryImage` exposes image ARN/version, role, log group, secret;
+  `FactoryWorkflow` exposes workflow, pin, connection, receiver, queue.
+- **Queue:** `software-factory-poc-jobs` holds receipt order/blocker, not workflow ARN,
+  PR, failure reason, or completion time; correlate composite key with restricted inputs.
+- **Workflow:** `software-factory-poc` history shows launch/polls/cleanup/completion.
+  Normal final output has VM ID/status/termination only; history can contain proxy
+  tokens/task content. Never paste raw history publicly.
+- **Logs:** `/aws/lambda-microvms/software-factory-poc` has available lifecycle/stage,
+  review/head, and publication/merge output. Ingress has separate retained groups in
+  [configuration](../src/infra/ingress.py). Dispatcher logs safe stage/error types;
+  receiver suppresses raw causes. Inspect IAM, secrets, GitHub/target, queue access.
 
-## Logs and status
+Discovered AWS/GitHub credentials are registered for redaction; arbitrary sensitive
+task/repository output is not guaranteed safe. Restrict logs/history. No dashboard,
+alert policy, durable evidence archive, or queue-recovery automation is provisioned.
 
-Worker output goes to `/aws/lambda-microvms/software-factory-poc`; image-build and
-runtime roles write to that retained CloudWatch group. Receiver/dispatcher have
-separate retained groups defined by CDK. Worker logs include stage markers,
-actual command exit codes, review verdicts, and merge-gate/confirmation evidence
-with credential redaction. Agent output is logged after each process exits.
+## Failure and recovery
 
-`GET /status` exposes only `pending`, `ok`, or `error`. AWS-managed ingress owns
-JWE authentication scoped to port 8080; the server does not authenticate headers.
-The EventBridge Connection marker is not authentication. Execution history can
-contain tokens and task data: restrict access and do not dump it into public logs.
-GitHub retains source changes and PRs; status is not an artifacts API.
+1. Quiesce ingress/direct starts; do not generate a replacement Job.
+2. Retain queue key/status, execution name/ARN, VM ID, image version, branch/PR identity.
+3. Inspect failed stage/redacted output. Check workflow and VM separately: stopped
+   execution is not proof of stopped VM. Inspect exact-head PR before uncertain retries.
+4. Confirm AWS `TERMINATED`; only then consider separately reviewed manual queue
+   recovery. No documented command automatically releases a blocker.
 
-## Failure inspection and recovery boundaries
-
-| Observation | What to check |
+| Failure | Current behavior / operator action |
 | --- | --- |
-| Webhook rejected or no queued Job | Signature/original bytes, exact repository, issue action/content, deployment configuration, token/target resolution, then receiver logs. `202` means insertion only. |
-| Pending work does not start | Active queue blocker, dispatcher logs/configuration, stream mapping, queue page size, and actual concurrent invocations. Baseline preparation/uncertain startup retains the claim. |
-| Worker `error` | Last stage and actual exit code in CloudWatch: scripts, structured review, candidate/publication identity, GitHub merge eligibility/protection, or final scoped access. |
-| Workflow failure | Retained VM ID and execution history; caught post-launch failures attempt termination but still fail the Job. |
-| `CleanupUnconfirmed`, timeout, or manual stop | Ask the service for the retained VM's lifecycle and inspect execution history. Normal cleanup is bypassed on timeout/stop. The 30-minute VM lifespan is the fallback, not immediate confirmed termination. |
-| Ambiguous publication/merge response | Inspect existing remote branch and bound PR state without retrying publication or creating a replacement commit/Job. Matching merged-PR confirmation may establish success despite a lost response. |
+| Invalid signature/repository/input | Rejected before insert; correct configuration/delivery per [OpenAPI](../openapi.yaml). |
+| Receipt baseline/token/queue error | 502; collision preserves existing entry, uncertain insert may have succeeded. Inspect before resubmitting. |
+| Baseline preparation/start after claim | Retains `IN_PROGRESS`; confirmed baseline failure starts no workflow, uncertain start may exist. Inspect item/history; never fall back/redispatch automatically. |
+| Setup/verification/invalid review/exhaustion | Terminal worker error; normal cleanup retains claim. Inspect output; separately approve repairs outside failed run. |
+| Publication/merge ambiguity/denial | Inspect existing exact-head PR/target/access/protection, never duplicate publication or bypass policy. Independently confirmed matching merge can resolve lost response. |
+| Launch failure without known VM ID | No termination request; launch may be uncertain. Inspect restricted AWS/history, recover identifier; lifespan is fallback. |
+| Normal post-launch failure | Requests/checks termination, retains blocker. Confirm VM lifecycle. |
+| Cleanup request/readback/unexpected state | Cleanup unconfirmed, VM ID retained. Recover only with authorization; acknowledgement is not termination. |
+| Timeout/manual `StopExecution` | Bypasses normal cleanup. Inspect VM and arrange authorized termination; lifespan is fallback. |
+| Completion-write failure | Merge/termination may have succeeded but claim still blocks. Correlate authorities; never rerun merged work. |
 
-Only verified merged completion plus `TERMINATED` releases a queued Job as
-`COMPLETED`. Failure, exhausted review, timeout, manual stop, and cleanup errors
-leave `IN_PROGRESS`; new enqueues/notifications do not intentionally bypass it.
-The factory provides no automatic failed-Job release, retry, reset, skip, or
-recovery command. Investigate before any separately authorized manual action;
-never assume a terminal workflow makes it safe to dispatch another Job.
+Workflow timeout is 28 minutes; VM lifespan 30. Startup/termination checks wait five
+seconds, worker polls ten: not cleanup guarantees. Interrupted direct observation does
+not terminate; resume same name/input: [instructions](running.md#interrupted-or-uncertain-run).
 
-Migrating an older SQS/Pipe deployment removes those resources rather than
-migrating accepted messages. Drain accepted work before that stack update.
-Artifact bucket, GitHub secret, and logs are retained; the Job table does not
-have an explicit retain policy in current CDK. Review deletion/replacement
-behavior before changing stacks.
+## Meaning of success and verification limits
 
-## Verification limits
-
-See [running](running.md) and [factory skills](factory-skills.md). Offline tests
-and synthesis check source behavior, packaging, and workflow definitions; Floci
-checks local ingress/handoff with simulated lifecycle operations. They do not
-prove live model compliance, branch-protection enforcement, service availability,
-cleanup under cancellation, or serialized deployed dispatch. Live deployment,
-inference, and GitHub writes require separate authorization.
+Worker `ok` means independent verification, fresh candidate-bound PASS, identity/
+cleanliness/nonempty/ancestry checks, and confirmed matching GitHub MERGED PR.
+Queue `COMPLETED` also requires confirmed VM termination and successful completion write.
+AI review/tests do not prove correctness/coverage. GitHub is merge authority; worker
+checks neither merge parents/actual method nor later target rewrites. GitHub owns checks;
+having no required checks is allowed; no factory-required human review is added. Local tests/preflight/
+emulator do not prove live provider behavior, protection, availability, or safe concurrency.

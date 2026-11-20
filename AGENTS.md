@@ -18,8 +18,8 @@ put ticket-specific implementation details in the relevant ticket or docs.
 - `Makefile`: shared setup and verification commands.
 - `pyproject.toml`, `uv.lock`, `.python-version`: tooling configuration, pinned
   development dependencies, and local Python selection.
-- `docs/architecture.md`, `docs/running.md`, `docs/operations.md`: current flows,
-  commands, and operational limits.
+- `docs/architecture.md`, `docs/data-model.md`, `docs/running.md`,
+  `docs/operations.md`: current flows, record semantics, commands, and limits.
 - `openapi.yaml`, `docs/contracts.md`: HTTP schemas and non-HTTP boundaries.
 - `docs/plans/`: planning material; check each document's status.
 - `docs/aws-lambda-microvms/`: copied AWS reference documentation.

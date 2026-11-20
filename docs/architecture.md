@@ -1,106 +1,100 @@
-# Current implementation
+# Architecture
 
-The factory turns one coding task into an independently verified, AI-reviewed,
-merged GitHub PR inside an AWS Lambda MicroVM, then confirms VM termination.
-This describes repository code, not a live deployment inventory or proof of
-end-to-end provider behavior.
+## Overview
+This operator-led PoC turns an Agent task into a tested, freshly AI-reviewed,
+merged GitHub PR inside a temporary AWS Lambda MicroVM, then confirms termination.
+It serves operators demonstrating one trusted repository and contributors changing
+ingestion, execution, or gates. This describes code, not verified live deployment.
+See [running](running.md) and [operations](operations.md) for commands and limits.
 
-## Components and boundaries
+## Component map
+| Component | Responsibility and connection |
+| --- | --- |
+| [Receiver](../src/receiver/handler.py) | Authenticate signed issue bytes, capture task, resolve receipt baseline, conditionally enqueue. |
+| [Queue infrastructure](../src/infra/workflow_stack.py) | Store enqueue order, payload, and status; notify dispatcher through new-image Streams. |
+| [Dispatcher](../src/dispatcher/handler.py) | Check active work, claim oldest returned pending Job, persist current target SHA, start workflow. |
+| [Standard workflow](../src/infra/workflow.py) | Launch pinned image, poll authenticated status, terminate VM, confirm termination, complete queue entry. |
+| [Lifecycle supervisor](../src/worker/server.py) | Serve hooks/status on port 8080; start Docker and one asynchronous worker after resume. |
+| [Worker](../src/worker/task.py) | Authorize repository, run scripts and ephemeral agent stages, independently check review/publication/merge evidence. |
+| [Image](../image/Dockerfile) and [tools](../src/tools/) | Package runtime/policy/skills; deploy reviewed infrastructure and verify exact image/source pin. |
 
-| Component | Responsibility | Source |
-| --- | --- | --- |
-| Issue receiver | Authenticate signed `issues/opened` deliveries, capture title/body, resolve the configured target, and insert a pending Job. | [receiver](../src/receiver/handler.py) |
-| Job queue | Store Jobs in enqueue-time order and retain active blockers. | [contracts](contracts.md#receiver--dynamodb-accept-a-queued-job) |
-| Dispatcher | Check for active work, claim the oldest returned pending Job, refresh/persist its baseline, and start one execution. | [dispatcher](../src/dispatcher/handler.py) |
-| Standard workflow | Launch a pinned VM, authenticate status polls, request termination, confirm shutdown, and complete successful queued Jobs. | [workflow](../src/infra/workflow.py) |
-| Lifecycle server | Serve snapshot-safe hooks on port 8080; start one asynchronous worker and expose `pending`, `ok`, or `error`. | [server](../src/worker/server.py) |
-| Job worker | Coordinate repository preparation, separate Codex stages, independent verification, publication, and merge confirmation. | [worker](../src/worker/task.py) |
-| Image and deployment | Package runtime tools and immutable factory skills; define storage, image, and workflow stacks. | [CDK app](../src/infra/app.py), [Dockerfile](../image/Dockerfile) |
-
-[System context](diagrams/system_context.d2) shows the boundaries.
-[The rendered runtime view](diagrams/service-architecture.html) focuses on direct
-execution; queued ingress is shown in the system context.
-
-HTTP interfaces and Job payloads are defined in [OpenAPI](../openapi.yaml).
-AWS submission mappings and target-repository script requirements are in
-[contracts](contracts.md). Queue record semantics are in [data model](data-model.md).
+GitHub owns repository content, PR identity, protection, required checks, and merged
+state. Bedrock supplies inference; Secrets Manager holds the scoped GitHub token;
+CloudWatch receives available redacted stage output.
 
 ## Runtime flows
+### 1. Receipt, claim, execution, and release
 
-### Signed issue to queued execution
+1. Receiver accepts signed `issues/opened` for the configured repository, excluding
+   PRs; captures title/body and target baseline; inserts `PENDING`. HTTP 202 means stored.
+2. A stream notification invokes dispatcher. If an active Job is returned, stop;
+   otherwise claim the oldest returned pending entry as `IN_PROGRESS`.
+3. Resolve the latest deployment-configured target SHA and persist `job.baseSha`
+   on that entry before submitting its exact payload and queue key. Baseline/start
+   uncertainty retains the blocker; there is no receipt-baseline fallback.
+4. Workflow launches the pinned image with its execution name as launch client
+   token and a 30-minute maximum lifespan. After `RUNNING`, it obtains a 30-minute
+   port-8080 proxy token and polls `/status`, waiting ten seconds while `pending`.
+5. Worker success or failure enters normal termination handling. Only worker `ok`
+   plus AWS-confirmed `TERMINATED` permits `COMPLETED`. Its notification enables
+   the next claim to resolve a target including the preceding merge. Failures block.
 
-1. The receiver validates the original-body HMAC and exact repository authorization.
-   Only issue opening requests work; comments and later edits are not fetched.
-2. It stores a bounded Job with a receipt-time target SHA. `202` acknowledges the
-   insert, not execution or completion; deliveries are not deduplicated.
-3. Filtered DynamoDB Streams notifications invoke the dispatcher. It checks for
-   `IN_PROGRESS`, then selects the oldest returned `PENDING` Job and claims it.
-4. The dispatcher resolves the latest deployment-configured target and persists
-   that exact SHA in `job.baseSha` before starting the workflow. Preparation or
-   uncertain startup failure retains the claim, with no fallback or redispatch.
+Direct submission is `[Job]`, not the dispatcher envelope. It retains its supplied
+baseline and never writes queue completion. Single-dispatcher operation, a queue
+fitting the first query page, and no overlapping direct tests are operator
+assumptions: one-page selection and non-atomic claims do not enforce serialization.
 
-Claims are non-atomic and queries read only one page. One dispatcher at a time,
-work fitting the first query page, and no overlapping direct tests remain
-operator assumptions, not deployed serialization guarantees.
+### 2. Worker implementation and merge gates
 
-### Implementation to merged PR
+After resume and validated authorization, the worker retrieves credentials,
+clones the pinned baseline onto a unique branch, and runs executable target
+`./scripts/setup` and `./scripts/verify` before agent work.
 
-1. The worker validates authorization, discovers AWS credentials through the SDK,
-   retrieves the scoped GitHub token, and clones the pinned baseline onto a unique
-   task branch. Executable `./scripts/setup` and `./scripts/verify` prepare and
-   verify the baseline.
-2. A fresh ephemeral Codex implementation process edits and verifies, but does not
-   commit, push, publish, or merge. The worker independently verifies and commits
-   all candidate changes.
-3. Fresh Standards/Spec review emits candidate-bound structured PASS/FAIL evidence.
-   Valid FAIL findings permit repair, independent verification, another worker
-   commit, and fresh review, within at most three review passes. Invalid output,
-   reviewer failure/mutation, or exhaustion fails closed.
-4. Final independent verification and unchanged-candidate checks precede a separate
-   publication process that pushes the reviewed commit and opens one matching PR.
-5. An independent worker gate checks candidate/publication identity and merge-commit
-   eligibility. A fresh process requests an exact-head, non-admin merge honoring
-   GitHub protection. The worker independently confirms the matching PR is MERGED.
+1. **Implement:** fresh ephemeral Codex edits/verifies without publishing or
+   committing; worker independently verifies and commits.
+2. **Review:** fresh process returns candidate-bound Standards/Spec evidence.
+   Valid FAIL permits repair, independent verification, new commit, and fresh
+   review within three passes. Invalid evidence, process failure, persistent
+   reviewer mutation, or exhaustion is terminal.
+3. **Publish:** worker verifies again and checks unchanged Git state; a separate
+   process publishes only the reviewed commit and opens a PR, without merge permission.
+4. **Merge:** worker checks ancestry, nonempty change, clean candidate, repository/
+   origin, matching reviewed/local/remote/PR heads, one matching PR, and merge-commit
+   eligibility. A fresh process requests non-admin exact-head merge; GitHub enforces policy.
+5. **Confirm:** independently confirm the expected reviewed PR is merged into the
+   configured target and scoped access remains. Inspect uncertain publication/merge
+   without blindly retrying. GitHub is trusted; merge parents/current target ancestry
+   are not inspected, and AI review is heuristic.
 
-[Factory skills](factory-skills.md) documents the canonical bundle and capability
-limits. Review is heuristic; GitHub is the merge authority. The worker does not
-inspect merge parents or current target ancestry, and the target may advance.
+Exact gates live in [contracts](contracts.md); stage skills in [factory skills](factory-skills.md).
 
-### VM lifecycle and queue completion
+### 3. Image build and snapshot
 
-The workflow accepts direct `[Job]` tests or dispatcher `{jobs: [Job], queue}`
-submissions. Direct tests retain their supplied SHA and never write queue state.
-It launches one pinned image version using the execution name as the VM client
-token, waits five seconds between startup checks, and creates one 30-minute
-port-8080 token. It polls `/status` every ten seconds while pending.
+1. Native CDK stages worker, Dockerfile, runtime pins, managed policy, and explicit
+   skill bundle; AWS builds ARM64. Ready/validate hooks check readiness/tools/sandbox
+   without credentials, Docker daemon startup, or repository work.
+2. Snapshot holds an idle supervisor. Docker and worker start after each resume.
+3. Verify the newly built `SUCCESSFUL`/`ACTIVE` version against the exact synthesized
+   artifact before pinning the workflow; an older active version is not a fallback.
 
-On worker success or caught post-launch failure with a known VM ID, it requests
-termination and checks every five seconds until `TERMINATED`. Only worker `ok`
-plus confirmed termination permits the queued item to become `COMPLETED` and
-release the next Job. Failures leave it `IN_PROGRESS`.
+## System boundaries and topology
 
-The workflow timeout is 28 minutes; VM maximum lifespan is 30 minutes. Timeout
-and manual `StopExecution` bypass normal cleanup. Unknown launch IDs and
-unconfirmed termination require manual inspection; lifespan is only a fallback.
-See the [lifecycle sequence source](diagrams/key_flow_job_lifecycle.d2) and
-[image-build sequence source](diagrams/key_flow_image_build.d2).
+- [OpenAPI](../openapi.yaml): receiver, lifecycle hooks, status, auth headers, Job schemas.
+- [Contracts](contracts.md): AWS submissions, queue notifications, executable scripts.
+- [Data model](data-model.md): ownership, relationships, authority, and derived state.
+- [CDK](../src/infra/): artifact/image/workflow stacks, repository/target, secrets, roles,
+  connectors, image pin, queue, ingress Lambdas, public receiver URL, and HTTP connection.
+- [Managed policy](../image/managed_config.toml): model/provider and sandbox policy.
+- VM has internet egress and AWS-authenticated ingress to port 8080. Docker/server run
+  as root; `factory` worker has root-equivalent Docker access. Trusted scripts are not isolated.
+- Local verification is not a server; ARM64 preflight and Floci use simulated services,
+  not a local live-factory UI. See [running](running.md).
 
-## Deployment and safe changes
-
-Native Python CDK defines `FactoryArtifacts`, `FactoryImage`, then
-`FactoryWorkflow` for the fixed account/Region in the app. The workflow requires
-an explicit verified image version; it never silently selects an older active
-build. [Deployment topology](diagrams/deployment_topology.d2) separates these
-resources from runtime processes. D2 diagram sources are checked in; render them
-locally with D2 when a visual export is needed.
-
-Use [running](running.md) for local commands and operator tools, and
-[operations](operations.md) for trust, configuration, logs, and failure handling.
-No full local application server is provided: Floci exercises ingress and entry
-states, with simulated MicroVM/HTTP lifecycle tasks.
-
-When changing a boundary, update OpenAPI or the non-HTTP contracts, corresponding
-receiver/dispatcher/worker/workflow tests in `src/tests/`, and these flow diagrams.
-Run focused tests, `make verify`, and `make synth` for infrastructure changes;
-image/sandbox changes additionally need `make preflight`. Local results do not
-establish live model behavior, GitHub policy enforcement, or concurrency safety.
+## How to change safely
+Update OpenAPI for HTTP/Job shapes, contracts for queue/scripts/gates, and data model
+for record semantics. Update these guides and README/AGENTS navigation for flow changes.
+Test ingestion/baselines in receiver/dispatcher tests, runtime gates in server/worker/
+review tests, cleanup in workflow tests, and assets/roles/topology in infrastructure tests.
+Keep runtime Python 3.13 compatibility. Run focused tests and `make verify` for code;
+add `make synth` only for infrastructure, asset-staging, or deployment configuration.
+Local simulations do not prove live behavior; deployment/inference/GitHub writes need authorization.

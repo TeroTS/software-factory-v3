@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Software Factory · queued issue to confirmed merge",
+    "locale": "en",
+    "output": ".archify/architecture-software-factory-20261120-145246/software-factory.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/TeroTS/software-factory-v3.git",
+      "revision": "d7735225ea1bc831fd572354b25019153b77e13a",
+      "link_mode": "web"
+    }
+  },
+  "components": [
+    {
+      "id": "issue", "type": "external", "label": "GitHub issue", "sublabel": "Trusted repository · opened",
+      "pos": [40, 50], "size": [190, 72],
+      "sources": [{"path": "src/receiver/handler.py", "line": 50, "end_line": 85}]
+    },
+    {
+      "id": "receiver", "type": "backend", "label": "Receiver Lambda", "sublabel": "HMAC + repository checks",
+      "pos": [345, 50], "size": [190, 72],
+      "sources": [{"path": "src/receiver/handler.py", "line": 89, "end_line": 144}, {"path": "src/infra/ingress.py", "line": 46, "end_line": 73}]
+    },
+    {
+      "id": "queue", "type": "database", "label": "DynamoDB Jobs", "sublabel": "PENDING → IN_PROGRESS",
+      "pos": [660, 50], "size": [190, 72],
+      "sources": [{"path": "src/infra/workflow_stack.py", "line": 107, "end_line": 119}, {"path": "src/infra/ingress.py", "line": 128, "end_line": 144}]
+    },
+    {
+      "id": "dispatcher", "type": "backend", "label": "Dispatcher Lambda", "sublabel": "Claim + refresh target SHA",
+      "pos": [975, 50], "size": [190, 72],
+      "sources": [{"path": "src/dispatcher/handler.py", "line": 17, "end_line": 109}]
+    },
+    {
+      "id": "github", "type": "external", "label": "GitHub repository", "sublabel": "Git + PRs + protected target",
+      "pos": [40, 355], "size": [190, 78],
+      "sources": [{"path": "src/worker/task.py", "line": 136, "end_line": 176}, {"path": "src/worker/task.py", "line": 359, "end_line": 440}, {"path": "src/worker/prompts.py", "line": 52, "end_line": 69}]
+    },
+    {
+      "id": "worker", "type": "backend", "label": "Worker controller", "sublabel": "Verify · commit · gate merge", "tag": "factory user",
+      "pos": [345, 355], "size": [190, 78],
+      "sources": [{"path": "src/worker/task.py", "line": 113, "end_line": 176}, {"path": "src/worker/task.py", "line": 407, "end_line": 440}, {"path": "src/worker/task.py", "line": 443, "end_line": 508}]
+    },
+    {
+      "id": "supervisor", "type": "backend", "label": "Lifecycle supervisor", "sublabel": "Hooks + /status on :8080", "tag": "root + Docker daemon",
+      "pos": [660, 355], "size": [190, 78],
+      "sources": [{"path": "src/worker/server.py", "line": 151, "end_line": 209}, {"path": "src/worker/server.py", "line": 213, "end_line": 278}]
+    },
+    {
+      "id": "workflow", "type": "cloud", "label": "Step Functions", "sublabel": "Standard · launch/poll/stop",
+      "pos": [975, 355], "size": [190, 78],
+      "sources": [{"path": "src/infra/workflow.py", "line": 88, "end_line": 123}, {"path": "src/infra/workflow.py", "line": 157, "end_line": 193}, {"path": "src/infra/workflow.py", "line": 247, "end_line": 315}]
+    },
+    {
+      "id": "bedrock", "type": "cloud", "label": "Amazon Bedrock", "sublabel": "Managed model inference",
+      "pos": [40, 620], "size": [190, 78],
+      "sources": [{"path": "image/managed_config.toml", "line": 1, "end_line": 13}, {"path": "src/infra/image_stack.py", "line": 144, "end_line": 165}]
+    },
+    {
+      "id": "agents", "type": "backend", "label": "Ephemeral Codex stages", "sublabel": "Implement → review → PR", "tag": "Merge only after worker gate",
+      "pos": [345, 620], "size": [205, 78],
+      "sources": [{"path": "src/worker/task.py", "line": 179, "end_line": 202}, {"path": "src/worker/prompts.py", "line": 8, "end_line": 85}, {"path": "src/worker/task.py", "line": 443, "end_line": 508}]
+    },
+    {
+      "id": "image", "type": "cloud", "label": "Pinned ARM64 image", "sublabel": "CDK asset → build → snapshot",
+      "pos": [975, 620], "size": [190, 78],
+      "sources": [{"path": "src/infra/image_stack.py", "line": 24, "end_line": 48}, {"path": "src/infra/image_stack.py", "line": 166, "end_line": 221}, {"path": "src/infra/workflow_stack.py", "line": 30, "end_line": 37}]
+    }
+  ],
+  "boundaries": [
+    {"kind": "region", "label": "AWS deployment · operator-configured repository, branch and roles", "wraps": ["receiver", "queue", "dispatcher", "worker", "supervisor", "workflow", "agents", "image"], "pad": 28},
+    {"kind": "security-group", "label": "Temporary Lambda MicroVM · 30-minute maximum lifespan", "wraps": ["worker", "supervisor", "agents"], "pad": 20}
+  ],
+  "connections": [
+    {"from": "issue", "to": "receiver", "label": "Signed POST", "variant": "security"},
+    {"from": "receiver", "to": "queue", "label": "Enqueue", "variant": "emphasis"},
+    {"from": "queue", "to": "dispatcher", "label": "Streams", "variant": "dashed"},
+    {"from": "dispatcher", "to": "queue", "label": "Claim + pin SHA"},
+    {"from": "dispatcher", "to": "workflow", "label": "Start execution", "variant": "emphasis"},
+    {"from": "workflow", "to": "queue", "label": "ok + stopped → COMPLETED", "fromSide": "top", "toSide": "bottom"},
+    {"from": "workflow", "to": "supervisor", "label": "Auth /status", "variant": "security"},
+    {"from": "supervisor", "to": "worker", "label": "Spawn on run", "variant": "emphasis"},
+    {"from": "worker", "to": "github", "label": "Clone + inspect"},
+    {"from": "worker", "to": "agents", "label": "Fresh stage + gate", "variant": "emphasis"},
+    {"from": "agents", "to": "bedrock", "label": "Inference"},
+    {"from": "agents", "to": "github", "label": "Gated PR + merge", "fromSide": "left", "toSide": "bottom"},
+    {"from": "workflow", "to": "image", "label": "Launch exact version"}
+  ],
+  "cards": [
+    {"dot": "emerald", "title": "Success is independently checked", "items": ["Target scripts: ./scripts/setup and ./scripts/verify.", "Worker verifies and commits; fresh Standards/Spec review must PASS.", "Up to three review passes; publication and exact-head merge are separate stages.", "Release queue only after GitHub merged state AND AWS-confirmed VM termination."]},
+    {"dot": "amber", "title": "Operator-led PoC, not a concurrency guarantee", "items": ["One-page, non-atomic queue selection assumes single-dispatcher operation.", "Failures retain IN_PROGRESS and block later Jobs; inspect before recovery.", "Direct singleton Jobs also enter the workflow; never overlap queued work.", "Docker socket access is root-equivalent inside the VM, not strong worker isolation."]},
+    {"dot": "cyan", "title": "Supporting services and deployment", "items": ["Secrets Manager supplies repository-scoped GitHub tokens to ingress and worker.", "Receiver resolves receipt baseline; dispatcher refreshes it at claim time.", "Ready/validate snapshot an idle supervisor; Docker and worker start after resume.", "CloudWatch receives available redacted stage output. Diagram shows source design, not live deployment."]}
+  ]
+}

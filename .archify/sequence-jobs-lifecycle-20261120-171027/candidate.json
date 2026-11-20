@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Job lifecycle · issue to confirmed completion",
+    "locale": "en",
+    "output": ".archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:TeroTS/software-factory-v3.git",
+      "revision": "d7735225ea1bc831fd572354b25019153b77e13a",
+      "link_mode": "local-only"
+    }
+  },
+  "participants": [
+    {"id":"github","type":"external","label":"GitHub","sublabel":"issues + PRs","sources":[{"path":"src/receiver/handler.py","line":49,"end_line":89},{"path":"src/utils/job_utils.py","line":45,"end_line":81},{"path":"src/worker/task.py","line":370,"end_line":440}]},
+    {"id":"receiver","type":"backend","label":"Receiver","sublabel":"signed webhook","sources":[{"path":"src/receiver/handler.py","line":25,"end_line":89},{"path":"src/receiver/handler.py","line":89,"end_line":144}]},
+    {"id":"queue","type":"database","label":"Jobs table","sublabel":"DynamoDB","sources":[{"path":"src/infra/workflow_stack.py","line":108,"end_line":119},{"path":"src/infra/ingress.py","line":127,"end_line":144}]},
+    {"id":"dispatcher","type":"backend","label":"Dispatcher","sublabel":"stream-triggered","sources":[{"path":"src/dispatcher/handler.py","line":18,"end_line":109},{"path":"src/infra/ingress.py","line":127,"end_line":144}]},
+    {"id":"workflow","type":"cloud","label":"Workflow","sublabel":"Step Functions","sources":[{"path":"src/infra/workflow.py","line":50,"end_line":180},{"path":"src/infra/workflow.py","line":181,"end_line":378},{"path":"src/infra/workflow_stack.py","line":118,"end_line":140}]},
+    {"id":"microvms","type":"cloud","label":"MicroVM API","sublabel":"AWS lifecycle","sources":[{"path":"src/infra/workflow.py","line":104,"end_line":180},{"path":"src/infra/workflow.py","line":280,"end_line":305},{"path":"src/worker/server.py","line":249,"end_line":267}]},
+    {"id":"worker","type":"backend","label":"VM worker","sublabel":"server + task","sources":[{"path":"src/worker/server.py","line":155,"end_line":274},{"path":"src/worker/task.py","line":137,"end_line":328},{"path":"src/worker/task.py","line":370,"end_line":506}]},
+    {"id":"agent","type":"backend","label":"Codex","sublabel":"fresh processes","sources":[{"path":"src/worker/task.py","line":97,"end_line":109},{"path":"src/worker/task.py","line":180,"end_line":202},{"path":"src/worker/task.py","line":253,"end_line":328}]}
+  ],
+  "segments": [
+    {"from":150,"to":485,"label":"1 · Authenticate and enqueue"},
+    {"from":510,"to":1022,"label":"2 · Claim and refresh baseline"},
+    {"from":1047,"to":1485,"label":"3 · Launch and poll"},
+    {"from":1510,"to":2260,"label":"4 · Implement, review, publish and merge"},
+    {"from":2285,"to":2660,"label":"5 · Stop VM before releasing queue"}
+  ],
+  "messages": [
+    {"id":"issue-opened","from":"github","to":"receiver","y":173,"label":"issues.opened webhook","variant":"dashed","note":"Verify HMAC, authorized repository and bounded task."},
+    {"id":"intake-baseline","from":"receiver","to":"github","y":260,"label":"resolve target SHA","variant":"security"},
+    {"id":"intake-sha","from":"github","to":"receiver","y":308,"label":"full baseline SHA","variant":"return"},
+    {"id":"enqueue","from":"receiver","to":"queue","y":360,"label":"put PENDING job","variant":"emphasis","note":"Job = repository + baseSha + task; timestamp queue key."},
+    {"id":"accepted","from":"receiver","to":"github","y":448,"label":"202 · queued","variant":"return"},
+    {"id":"stream-notification","from":"queue","to":"dispatcher","y":535,"label":"PENDING insert stream","variant":"dashed"},
+    {"id":"select-job","from":"dispatcher","to":"queue","y":585,"label":"query active + pending","note":"If any IN_PROGRESS exists, return without dispatching."},
+    {"id":"oldest-pending","from":"queue","to":"dispatcher","y":679,"label":"oldest returned PENDING","variant":"return"},
+    {"id":"claim-job","from":"dispatcher","to":"queue","y":729,"label":"set IN_PROGRESS","variant":"emphasis"},
+    {"id":"refresh-baseline","from":"dispatcher","to":"github","y":779,"label":"resolve latest target SHA","variant":"security"},
+    {"id":"execution-sha","from":"github","to":"dispatcher","y":829,"label":"execution baseline SHA","variant":"return"},
+    {"id":"persist-sha","from":"dispatcher","to":"queue","y":879,"label":"persist job.baseSha"},
+    {"id":"start-workflow","from":"dispatcher","to":"workflow","y":935,"label":"start execution","variant":"emphasis","note":"Pass one Job and its queue keys; claim survives failures."},
+    {"id":"launch-vm","from":"workflow","to":"microvms","y":1073,"label":"runMicrovm(job)","variant":"emphasis","note":"Pinned image; execution-name token; 30-minute VM lifespan."},
+    {"id":"vm-address","from":"microvms","to":"workflow","y":1160,"label":"VM ID + endpoint","variant":"return"},
+    {"id":"run-hook","from":"microvms","to":"worker","y":1210,"label":"run hook payload","variant":"dashed","note":"Validate Job; start Docker and one asynchronous task."},
+    {"id":"startup-poll","from":"workflow","to":"microvms","y":1298,"label":"getMicrovm · 5s loop","note":"PENDING waits; RUNNING advances; other states fail."},
+    {"id":"worker-auth","from":"workflow","to":"microvms","y":1385,"label":"create auth token","variant":"security","note":"Port 8080 only; reuse token for status polling."},
+    {"id":"clone-baseline","from":"worker","to":"github","y":1535,"label":"clone pinned baseline","note":"Create task branch; run scripts/setup and scripts/verify."},
+    {"id":"implementation","from":"worker","to":"agent","y":1623,"label":"implement task","variant":"emphasis"},
+    {"id":"candidate","from":"agent","to":"worker","y":1673,"label":"candidate changes","variant":"return","note":"Worker independently verifies, stages and commits."},
+    {"id":"fresh-review","from":"worker","to":"agent","y":1760,"label":"fresh commit review","variant":"security","note":"Up to three reviews; FAIL triggers repair, verify, recommit."},
+    {"id":"review-verdict","from":"agent","to":"worker","y":1848,"label":"PASS or findings","variant":"return","note":"Only PASS advances; reject changed or invalid evidence."},
+    {"id":"publish","from":"worker","to":"agent","y":1935,"label":"publish reviewed SHA","variant":"emphasis","note":"After final verification: push branch and open PR on GitHub."},
+    {"id":"confirm-open-pr","from":"worker","to":"github","y":2023,"label":"confirm exact OPEN PR","variant":"security"},
+    {"id":"merge-authorized","from":"worker","to":"agent","y":2073,"label":"authorize gated merge","variant":"security","note":"Exact reviewed head; clean workspace; merge commits allowed."},
+    {"id":"confirm-merged","from":"worker","to":"github","y":2160,"label":"confirm expected PR MERGED","variant":"security","note":"Worker exits zero only after independent GitHub confirmation."},
+    {"id":"status-poll","from":"workflow","to":"worker","y":2310,"label":"authenticated GET /status","note":"Concurrent loop: pending waits 10s; malformed replies fail."},
+    {"id":"terminal-status","from":"worker","to":"workflow","y":2398,"label":"ok | error","variant":"return","note":"ok requires exit zero; both outcomes proceed to VM cleanup."},
+    {"id":"terminate-vm","from":"workflow","to":"microvms","y":2485,"label":"terminateMicrovm"},
+    {"id":"confirm-termination","from":"workflow","to":"microvms","y":2535,"label":"getMicrovm · 5s loop"},
+    {"id":"terminated","from":"microvms","to":"workflow","y":2585,"label":"TERMINATED","variant":"return"},
+    {"id":"complete-job","from":"workflow","to":"queue","y":2635,"label":"if ok: set COMPLETED","variant":"emphasis"}
+  ],
+  "cards": [
+    {"dot":"emerald","title":"Completion is a two-part gate","items":["COMPLETED requires both independently confirmed GitHub merge and confirmed VM termination.","Then the completion stream wakes the dispatcher for another pending Job; direct workflow submissions skip queue writes."]},
+    {"dot":"rose","title":"Failures retain the claim","items":["Baseline, launch, worker or cleanup failures do not release IN_PROGRESS; operator recovery is required.","Unknown VM ID prevents termination; unconfirmed cleanup retains the ID. Workflow timeout/StopExecution relies on the 30-minute VM lifespan, not guaranteed cleanup.","The workflow has a 28-minute timeout. Its failure path does not write FAILED to the queue."]},
+    {"dot":"amber","title":"Reading scope and current limits","items":["Logical sequence for the queued path; worker execution and status polling overlap, not a measured timing trace.","Supervisor and worker task share one lane; credentials, Bedrock transport and local Git/script calls are summarized.","Dispatcher selection is one-page and non-atomic: this is not a production FIFO/exactly-once guarantee."]}
+  ]
+}

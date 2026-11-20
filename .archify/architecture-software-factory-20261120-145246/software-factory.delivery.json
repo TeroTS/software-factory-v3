@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "72bce946-192a-4562-bffe-392c282e2cd1",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/terosuhonen/omat/software-factory-v3/.archify/architecture-software-factory-20261120-145246/candidate.json",
+  "output": "/Users/terosuhonen/omat/software-factory-v3/.archify/architecture-software-factory-20261120-145246/software-factory.html",
+  "specification": {
+    "sha256": "08e7e336737627f25438a8523836797f99bfd6e67c3ae1e44e2629ace49aaff1",
+    "bytes": 7053
+  },
+  "artifact": {
+    "sha256": "ba79ada01b596bb0beb1dd6806714597a52ffbd076c32a6ee803df1a19f474c5",
+    "bytes": 861191
+  }
+}

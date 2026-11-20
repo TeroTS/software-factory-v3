@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "3658a67b-9ef8-4a24-a842-eeb4a98a131d",
+  "status": "current",
+  "command": "deliver",
+  "type": "sequence",
+  "input": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/candidate.json",
+  "output": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.html",
+  "specification": {
+    "sha256": "33a5404e0dc6179aebbfc15d384dff14634ecfc6125259142b8ff8239851613f",
+    "bytes": 8881
+  },
+  "artifact": {
+    "sha256": "8334240aa24980bfa495ea410a55b533590de17dd94fceb5be2857eec6d04f42",
+    "bytes": 867454
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "sequence",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/candidate.json",
+    "sha256": "33a5404e0dc6179aebbfc15d384dff14634ecfc6125259142b8ff8239851613f",
+    "bytes": 8881
+  },
+  "artifact": {
+    "path": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.html",
+    "sha256": "8334240aa24980bfa495ea410a55b533590de17dd94fceb5be2857eec6d04f42",
+    "bytes": 867454
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.finalize.json",
+    "summaryReceipt": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.finalize-summary.json",
+    "browserCheckReceipt": "/Users/terosuhonen/omat/software-factory-v3/.archify/sequence-jobs-lifecycle-20261120-171027/jobs-lifecycle.browser-check.json"
+  },
+  "update": {
+    "status": "current",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.2.0",
+    "releaseNotes": null,
+    "checkedAt": "2026-11-20T12:54:04.006Z",
+    "source": "cache",
+    "noticeRequired": false,
+    "noticeText": null
+  },
+  "visualReview": "not-requested",
+  "durationMs": 9395,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

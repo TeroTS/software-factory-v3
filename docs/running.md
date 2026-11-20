@@ -1,118 +1,98 @@
 # Running and verification
 
-## Local development
+## Prerequisites
 
-From the repository root, use Python 3.14, `uv`, Make, and Node.js/npm (jsii
-recommends Node 22/24 LTS). Lockfiles pin development dependencies and the local
-CDK CLI. Runtime images and ingress Lambdas use Python 3.13.
+From the repository root, use Python 3.14 ([selection](../.python-version)), `uv`,
+Make, and Node.js/npm (jsii recommends Node 22/24 LTS). Docker with Linux ARM64
+execution is needed for preflight/emulator checks only. Runtime Python is 3.13;
+[the image](../image/Dockerfile) supplies runtime CLIs and dependencies.
+
+## Local development
 
 ```sh
 make setup
 make verify
 ```
 
-`make verify` runs Ruff format/lint checks, unittest through branch coverage, and
-the logging smoke check. `make synth` produces local templates/assets without
-AWS lookups or deployment. `make dev` is only a logging check, not a server.
+Setup uses [uv.lock](../uv.lock) and [package-lock.json](../package-lock.json).
+Verification runs non-mutating format/lint checks, tests through branch coverage,
+and a logging smoke check. No AWS/GitHub credentials are needed.
 
-Before synthesis, set `AWS_ACCOUNT_ID` to the target's 12-digit account ID and
-`AWS_REGION` to the deployment Region; neither has a fixed default:
-
-```sh
-export AWS_ACCOUNT_ID="<target-account-id>"
-export AWS_REGION="<deployment-region>"
-make synth
-```
-
-For offline review, synthetic account/Region values are sufficient; credentials
-are not required. MicroVMs and the configured Bedrock inference profile must be
-available in the selected Region before deployment.
-
-| Command | Purpose |
+| Command | Use |
 | --- | --- |
-| `make format-check`, `make lint` | Non-mutating Python checks. |
-| `make test`, `make coverage` | Standard-library tests; Docker-only cases skip unless explicitly enabled. |
-| `make preflight` | Build ARM64 image; run offline tool/sandbox, discovery/policy, and simulated-service worker/server checks. Requires Docker with ARM64 support. |
-| `make floci-test` | Start pinned Docker fixtures; test signed HTTP receipt, DynamoDB/Streams dispatcher handoff, and real Standard entry states. |
-| `make floci-down` | Stop local emulator/fixture containers. |
+| `make format-check` / `make lint` | Check Python formatting / lint. |
+| `make test` | Discover standard-library tests; target under 30 seconds locally. |
+| `make coverage` | Tests with branch coverage and missing-line report. |
+| `make dev` | Logging smoke check, **not** a server. |
+| `make format` | Modify Python formatting; review the diff. |
+| `make preflight` | Build ARM64 image; check sandbox/skills/tools and simulated-service worker/lifecycle behavior in offline containers. |
+| `make floci-test` | Start local containers; test signed receipt, queue/Streams dispatch, workflow entry with simulated VM tasks. |
+| `make floci-down` | Stop task-local emulator and GitHub fixture containers. |
 
-`make test` targets under 30 seconds locally. Failure matrices exercise worker
-validation gates directly; representative integration tests retain real Git,
-script execution, agent subprocesses, and lifecycle HTTP checks. The default
-suite omits repeated cross-process whole-Job outcome matrices.
-
-Focused worker/queue checks:
+Focused check:
 
 ```sh
-uv run --locked python -m unittest src.tests.test_receiver src.tests.test_dispatcher src.tests.test_worker src.tests.test_review src.tests.test_workflow -v
+uv run --locked python -m unittest src.tests.test_receiver src.tests.test_dispatcher -v
 ```
 
-Floci exposes only loopback `http://127.0.0.1:14566`. It is not a full deployed
-factory: tests use a local GitHub fixture, real workflow entry states, and
-simulated MicroVM/HTTP lifecycle tasks. No model inference or live GitHub merges
-are performed. `make verify` needs no AWS/GitHub credentials.
+### Local endpoints and limits
 
-For first-run errors, run `make setup` to sync lockfiles, check the selected
-Python/Node versions, and start Docker before preflight/Floci. If nested sandbox
-validation fails, use the Makefile's existing Docker seccomp setting; do not
-disable Codex's own sandbox to make the check pass.
+There is no local application UI or full live-service substitute. Floci binds
+`http://127.0.0.1:14566` with UI disabled; GitHub fixture stays inside the test
+Docker network. Tests arrange resources without live credentials/GitHub/model
+calls. See [Compose](../compose.floci.yaml) and [emulator tests](../src/tests/test_floci.py).
 
-## Operator-only live tools
+VM listener uses port 8080. Starting it on a workstation alone does not provide
+Linux runtime, Docker daemon, sandbox, credentials, or deployment configuration.
+Use preflight rather than treating that listener as a local app.
 
-These commands are documented for separately authorized use, not part of local
-verification. They authenticate the configured AWS account, inspect current
-source/deployment, and prompt before deployment or a new billable Job. They use
-the same `AWS_ACCOUNT_ID` / `AWS_REGION` as synthesis and verify the authenticated
-account matches the configured target before live actions. Set `AWS_PROFILE` to
-your operator profile, or pass `--profile` explicitly to each command:
+### Synthesis only
+
+Only infrastructure, asset-staging, and deployment-configuration changes require
+synthesis. This creates local templates/assets, not AWS resources:
 
 ```sh
-export AWS_PROFILE="<operator-profile>"
-uv run --locked python -m src.tools.validate_deploy_image
-# Set IMAGE_VERSION to the verified SUCCESSFUL/ACTIVE version printed above.
-uv run --locked python -m src.tools.deploy_infra --version "$IMAGE_VERSION"
+AWS_ACCOUNT_ID=123456789012 AWS_REGION=us-east-1 make synth
 ```
 
-The first command runs local verification/preflight/synthesis before deploying
-storage/image; the second verifies the explicit pin and deploys workflow
-infrastructure without starting a Job. The image stack creates an empty,
-retained GitHub-token secret that the operator must populate before accepting
-work. Workflow deployment requires `WebhookSigningSecret`; `deploy_infra` does
-not collect or supply it on a fresh deployment. Provision it privately through
-an approved deployment path, then configure GitHub's webhook with the same secret
-and the `WebhookUrl` stack output. Do not put secrets in source or shell history.
-See [operations](operations.md) before enabling ingress.
+Values are an example synthesis destination, not deployment approval. Use reviewed
+real account/Region for live actions; stale `cdk.out/` is not current-source evidence.
 
-### One direct test
+## Live use
 
-Ensure the queue is empty and no Job/VM is active; prevent webhook submissions
-until this test's VM termination is confirmed. The live idle check inspects
-running executions and VMs, not queued items or dispatcher concurrency.
+**Deployment, inference, and GitHub writes each require separate authorization.**
+Successful live Jobs automatically merge, not just open PRs. Read
+[operations](operations.md) and [live procedures](live-running.md) before proceeding.
+Live tools require `AWS_PROFILE` or `--profile` and verify authenticated account.
 
-For a **new Job only**, retain one name and an unchanged singleton-array input:
+### Deployment order
 
-```sh
-EXECUTION_NAME="happy-path-$(uv run --locked python -c 'import uuid; print(uuid.uuid4().hex)')"
-JOB_FILE="$(mktemp "${TMPDIR:-/tmp}/factory-happy-path.XXXXXX")"
-cp src/tools/happy-path-job.json "$JOB_FILE"
-printf 'Retain EXECUTION_NAME=%s\nRetain JOB_FILE=%s\n' "$EXECUTION_NAME" "$JOB_FILE"
-```
+Follow [live deployment steps](live-running.md#deployment-order): deploy artifacts/
+image, privately populate repository token and webhook signing parameter, then pin/
+deploy workflow using the exact verified current-source active image version.
+The workflow helper alone cannot supply its first-deploy signing parameter.
 
-Edit the copied file's `baseSha` to the full SHA of the reviewed/tested target
-baseline (`git rev-parse HEAD` in that repository), then run:
+### Direct operator test
 
-```sh
-uv run --locked python -m src.tools.run_happy_path \
-  --name "$EXECUTION_NAME" --job-file "$JOB_FILE"
-```
+Follow [direct-test preparation](live-running.md#direct-operator-test). Keep the
+queue empty and ingress quiescent until termination; direct tests must not overlap
+queued work. Live-tool idle checks do not check queue emptiness or fence ingress.
 
-A new run explicitly authorizes model work, reviewed PR publication, **and a
-merge commit into the configured target**. The script itself observes GitHub;
-the worker performs the gated merge. It checks reviewed merged-PR evidence and
-service-confirmed VM termination, and prints the PR diff.
+### Interrupted or uncertain run
 
-After interruption, rerun only the final command with the **same name and
-unchanged file**, not new preparation commands. Existing executions are observed
-rather than replaced. No automatic retry, workflow stop, or VM termination is
-requested by this observer. Direct tests retain their supplied baseline; queued
-Jobs refresh theirs at claim time.
+Retain exact input, execution name/ARN, and VM ID. Observe with the same name and
+unchanged file; never submit a new name to retry uncertain work. Interruption does
+not terminate the VM. See [resume instructions](live-running.md#interrupted-or-uncertain-run)
+and [recovery](operations.md#failure-and-recovery); no automatic blocker release exists.
+
+## First-run troubleshooting
+
+- **Interpreter/tools:** rerun `make setup` with Python 3.14 and Node/npm available;
+  use lockfile-installed local CDK, not a global installation.
+- **Docker/ARM64/sandbox:** check daemon and ARM64 support; run `make preflight`.
+  Outer container relaxes seccomp for nested namespaces; Codex sandbox stays enabled.
+- **Emulator port/network:** inspect task-local Compose services/loopback 14566;
+  stop with `make floci-down` when finished.
+- **Synthesis environment:** set both `AWS_ACCOUNT_ID` and `AWS_REGION`.
+- **Live access/pin/start:** stop, retain identifiers, inspect [operations](operations.md);
+  do not broaden permissions or retry billable work as a troubleshooting shortcut.

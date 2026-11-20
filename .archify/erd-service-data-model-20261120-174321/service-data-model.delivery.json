@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "b33a72d4-d06a-4e3b-9676-4426c5c531a2",
+  "status": "current",
+  "command": "deliver",
+  "type": "erd",
+  "input": "/Users/terosuhonen/omat/software-factory-v3/.archify/erd-service-data-model-20261120-174321/candidate.json",
+  "output": "/Users/terosuhonen/omat/software-factory-v3/.archify/erd-service-data-model-20261120-174321/service-data-model.html",
+  "specification": {
+    "sha256": "b04febae17a62246d5747648b7e1f2ed78b68065dd99dadb815e4d748b681290",
+    "bytes": 9663
+  },
+  "artifact": {
+    "sha256": "14dfdcf2b32d43f37e6abd91a868d2795418c626b4d19d7b67af20441579cbc0",
+    "bytes": 868199
+  }
+}

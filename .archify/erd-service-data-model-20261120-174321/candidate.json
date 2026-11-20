@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "diagram_type": "erd",
+  "meta": {
+    "title": "Software factory — logical records and evidence",
+    "locale": "en",
+    "output": ".archify/erd-service-data-model-20261120-174321/service-data-model.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "git@github.com:TeroTS/software-factory-v3.git",
+      "revision": "d7735225ea1bc831fd572354b25019153b77e13a",
+      "link_mode": "local-only"
+    },
+    "views": [
+      {"id": "submission", "label": "Submission and dispatch", "focus": ["queue_entry", "job", "execution"], "note": "The queue embeds a Job; direct execution receives a Job without a queue reference. No standalone Job ID."},
+      {"id": "completion", "label": "Completion authorities", "focus": ["queue_entry", "execution", "microvm", "pull_request"], "note": "COMPLETED requires worker-confirmed merged PR success and AWS-confirmed VM termination. Failures retain the claim."},
+      {"id": "review_identity", "label": "Candidate-bound evidence", "focus": ["candidate", "review", "finding", "pull_request"], "note": "Review PASS and publication must bind the same unchanged head. Repairs get a new commit and fresh review."}
+    ]
+  },
+  "layout": {"mode": "grid", "entityW": 268, "gapX": 78, "gapY": 70},
+  "entities": [
+    {
+      "id": "queue_entry", "label": "Queue entry", "sublabel": "DynamoDB · durable factory state", "tag": "Submission", "row": 0, "col": 0,
+      "attributes": [
+        {"name": "PK", "type": "S = JOBS", "key": "pk"},
+        {"name": "SK", "type": "S · UTC receipt", "key": "pk"},
+        {"name": "status", "type": "S · queue state"},
+        {"name": "job", "type": "M · embedded Job"}
+      ],
+      "sources": [{"path": "src/receiver/handler.py", "line": 88, "end_line": 104}, {"path": "src/dispatcher/handler.py", "line": 35, "end_line": 69}, {"path": "src/infra/workflow.py", "line": 287, "end_line": 305}]
+    },
+    {
+      "id": "job", "label": "Job payload", "sublabel": "Value object · no independent ID", "tag": "Submission", "row": 1, "col": 0,
+      "attributes": [
+        {"name": "repository", "type": "string · owner/name"},
+        {"name": "baseSha", "type": "string · SHA-40"},
+        {"name": "task", "type": "nonblank string"}
+      ],
+      "sources": [{"path": "openapi.yaml", "line": 276, "end_line": 295}, {"path": "src/receiver/handler.py", "line": 78, "end_line": 82}, {"path": "src/dispatcher/handler.py", "line": 85, "end_line": 104}]
+    },
+    {
+      "id": "execution", "label": "Workflow execution", "sublabel": "AWS-owned identity/history · projection", "tag": "Execution", "row": 0, "col": 1,
+      "attributes": [
+        {"name": "execution name", "type": "AWS identity"},
+        {"name": "job", "type": "Job"},
+        {"name": "queue?", "type": "{PK, SK}"},
+        {"name": "outcome.status?", "type": "ok | error"}
+      ],
+      "sources": [{"path": "src/infra/workflow.py", "line": 49, "end_line": 83}, {"path": "src/infra/workflow.py", "line": 95, "end_line": 126}, {"path": "src/infra/workflow.py", "line": 200, "end_line": 215}]
+    },
+    {
+      "id": "microvm", "label": "VM lifecycle", "sublabel": "AWS-owned launch / lifecycle replies", "tag": "Execution", "row": 1, "col": 1,
+      "attributes": [
+        {"name": "MicrovmId", "type": "string"},
+        {"name": "Endpoint?", "type": "string"},
+        {"name": "State", "type": "service state"}
+      ],
+      "sources": [{"path": "src/infra/workflow.py", "line": 128, "end_line": 153}, {"path": "src/infra/workflow.py", "line": 261, "end_line": 286}, {"path": "src/infra/workflow.py", "line": 349, "end_line": 378}]
+    },
+    {
+      "id": "candidate", "label": "Candidate identity", "sublabel": "Git workspace · conceptual tuple", "tag": "Candidate", "row": 0, "col": 2,
+      "attributes": [
+        {"name": "repository", "type": "owner/name"},
+        {"name": "baseSha", "type": "SHA-40"},
+        {"name": "branch", "type": "factory/task-*"},
+        {"name": "head", "type": "commit SHA"}
+      ],
+      "sources": [{"path": "src/worker/task.py", "line": 145, "end_line": 175}, {"path": "src/worker/task.py", "line": 243, "end_line": 250}, {"path": "src/worker/task.py", "line": 443, "end_line": 507}]
+    },
+    {
+      "id": "pull_request", "label": "Pull request evidence", "sublabel": "GitHub-owned · selected fields", "tag": "Candidate", "row": 1, "col": 2,
+      "attributes": [
+        {"name": "number", "type": "positive integer"},
+        {"name": "state", "type": "OPEN | MERGED"},
+        {"name": "mergedAt", "type": "timestamp | null"},
+        {"name": "baseRefName", "type": "target branch"},
+        {"name": "headRefName", "type": "task branch"},
+        {"name": "headRefOid", "type": "reviewed SHA"},
+        {"name": "isCrossRepository", "type": "false"}
+      ],
+      "sources": [{"path": "src/worker/task.py", "line": 205, "end_line": 226}, {"path": "src/worker/task.py", "line": 368, "end_line": 404}, {"path": "src/worker/task.py", "line": 433, "end_line": 440}]
+    },
+    {
+      "id": "review", "label": "Review result", "sublabel": "Temporary JSON · not an audit registry", "tag": "Review", "row": 0, "col": 3,
+      "attributes": [
+        {"name": "candidateHead", "type": "exact head SHA"},
+        {"name": "verdict", "type": "PASS | FAIL"},
+        {"name": "findings", "type": "Finding[]"}
+      ],
+      "sources": [{"path": "src/worker/review.py", "line": 4, "end_line": 26}, {"path": "src/worker/review.py", "line": 39, "end_line": 69}, {"path": "src/worker/task.py", "line": 253, "end_line": 288}]
+    },
+    {
+      "id": "finding", "label": "Finding", "sublabel": "Embedded in one review result", "tag": "Review", "row": 1, "col": 3,
+      "attributes": [
+        {"name": "axis", "type": "Standards | Spec"},
+        {"name": "location", "type": "nonblank string"},
+        {"name": "problem", "type": "nonblank string"},
+        {"name": "correction", "type": "nonblank string"}
+      ],
+      "sources": [{"path": "src/worker/review.py", "line": 11, "end_line": 23}, {"path": "src/worker/review.py", "line": 56, "end_line": 69}]
+    }
+  ],
+  "relationships": [
+    {"id": "queue_payload", "from": "queue_entry", "to": "job", "label": "embeds", "fromCardinality": "one", "toCardinality": "one"},
+    {"id": "execution_queue", "from": "execution", "to": "queue_entry", "label": "queue ref", "fromCardinality": "many", "fromOptional": true, "toCardinality": "one", "toOptional": true},
+    {"id": "execution_job", "from": "execution", "to": "job", "label": "receives", "fromCardinality": "one", "toCardinality": "one"},
+    {"id": "execution_vm", "from": "execution", "to": "microvm", "label": "launches", "fromCardinality": "one", "toCardinality": "one", "toOptional": true},
+    {"id": "execution_candidate", "from": "execution", "to": "candidate", "label": "produces heads", "fromCardinality": "one", "toCardinality": "many", "toOptional": true},
+    {"id": "candidate_review", "from": "candidate", "to": "review", "label": "binds head", "fromCardinality": "one", "toCardinality": "many", "toOptional": true},
+    {"id": "review_findings", "from": "review", "to": "finding", "label": "contains", "fromCardinality": "one", "toCardinality": "many", "toOptional": true},
+    {"id": "candidate_pr", "from": "candidate", "to": "pull_request", "label": "same head", "fromCardinality": "one", "toCardinality": "one", "toOptional": true}
+  ],
+  "cards": [
+    {"dot": "cyan", "title": "Logical model, not eight database tables", "items": ["Only Queue entry is a factory database row. PK + SK form its composite DynamoDB key; the other links are logical, not foreign keys.", "Job and Finding are embedded values. Candidate is a Git identity; execution, VM and PR show selected externally owned fields. ? means optional or not yet available.", "No standalone Job ID, persisted execution ARN on the queue, deduplication record, or permanent review registry is introduced here."]},
+    {"dot": "amber", "title": "Dispatch identity and cardinality", "items": ["SK is UTC YYYY-MM-DDTHH:mm:ss.ffffffZ. Receipt is conditional and non-replacing; identical payloads remain distinct submissions.", "Queued executions reference one entry; direct executions have no queue reference. Zero-to-many executions per entry reflects uncertain starts and non-atomic concurrent claims, not intended scheduling.", "Queued baseSha is refreshed and persisted after claim, before startup. Direct work retains its supplied SHA. Worker payload is limited to 16 KiB UTF-8."]},
+    {"dot": "emerald", "title": "Completion is a two-authority decision", "items": ["Normal queue states: PENDING → IN_PROGRESS → COMPLETED. Failures keep IN_PROGRESS; no automatic retry, reset, deletion, or TTL.", "COMPLETED requires independently confirmed matching merged PR success AND AWS-confirmed TERMINATED. Direct execution never updates a queue entry.", "One VM is intended per execution; launch failure may leave no known VM. Endpoint and lifecycle state are obtained from AWS, not inferred from termination acknowledgement."]},
+    {"dot": "violet", "title": "Evidence is bound to the exact candidate", "items": ["Up to three review passes across repaired heads. PASS requires zero findings; FAIL requires at least one. Malformed or stale results fail closed.", "Publication accepts exactly one matching same-repository PR for the reviewed head, task branch and configured target. PR number is repository-scoped, not globally unique.", "Review/workspace evidence is temporary. Internal proxy authorization, raw provider responses, logs and deployment configuration are deliberately omitted; no credential values are shown."]}
+  ]
+}
