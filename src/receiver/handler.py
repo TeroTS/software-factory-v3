@@ -78,7 +78,14 @@ def _prepare_job(body, event_type, repository):
         task = title + ("\n\n" + text if text else "")
         # Reserve the full SHA's space before lookup; preserve the worker's 16 KiB payload limit.
         job = {"repository": repository, "baseSha": "0" * 40, "task": task}
-        if len(json.dumps(job, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > 16384:
+        if (
+            len(
+                json.dumps(job, ensure_ascii=False, separators=(",", ":")).encode(
+                    "utf-8"
+                )
+            )
+            > 16384
+        ):
             return None, response(400, "Job too large")
     except (ValueError, UnicodeError):
         return None, response(400, "Invalid issue payload")

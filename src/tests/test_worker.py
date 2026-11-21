@@ -215,8 +215,26 @@ class WorkerFixture(unittest.TestCase):
         if args[:2] == ["gh", "auth"]:
             return ""
         if args[:3] == ["gh", "pr", "list"]:
-            self.assertNotIn("baseRefOid", args[args.index("--json") + 1].split(","))
-            return json.dumps(self.prs)
+            repository = (
+                args[args.index("--repo") + 1]
+                if "--repo" in args
+                else self.job["repository"]
+            )
+            if repository != self.job["repository"]:
+                raise subprocess.CalledProcessError(
+                    1, args, stderr="Repository not found"
+                )
+            head = args[args.index("--head") + 1] if "--head" in args else None
+            state = args[args.index("--state") + 1] if "--state" in args else "open"
+            fields = args[args.index("--json") + 1].split(",")
+            return json.dumps(
+                [
+                    {field: pr.get(field) for field in fields}
+                    for pr in self.prs
+                    if (head is None or pr["headRefName"] == head)
+                    and (state == "all" or pr["state"].lower() == state)
+                ]
+            )
         self.assertNotEqual(
             args[:3], ["gh", "pr", "checks"], "GitHub owns required-check policy"
         )
@@ -328,6 +346,62 @@ class WorkerFixture(unittest.TestCase):
 
 
 class WorkerTests(WorkerFixture):
+    # Query selectors must affect the fake just as they affect gh, including its default open filter.
+    def test_publication_query_requires_matching_repository_branch_and_state(self):
+        head, branch = "b" * 40, "factory/task-test"
+        self.prs = [
+            {
+                "number": 2,
+                "state": "MERGED",
+                "mergedAt": "now",
+                "isCrossRepository": False,
+                "baseRefName": "release",
+                "headRefName": branch,
+                "headRefOid": head,
+            }
+        ]
+
+        def capture(args, cwd, env, option=None, value=None):
+            # A merged PR may retain its head identity after GitHub deletes the ref.
+            if args[:2] == ["git", "ls-remote"]:
+                return ""
+            if args[:3] == ["gh", "pr", "list"] and option:
+                args = list(args)
+                index = args.index(option)
+                if value is None:
+                    del args[index : index + 2]
+                else:
+                    args[index + 1] = value
+            return self.external(args, cwd, env)
+
+        with patch.object(self.task, "capture", side_effect=capture):
+            self.assertEqual(
+                self.task.verify_remote_publication(
+                    self.job, self.origin, branch, head, self.env, merged=True
+                ),
+                self.prs[0],
+            )
+        for option, value in (
+            ("--repo", "other/repository"),
+            ("--head", "wrong-branch"),
+            ("--state", "open"),
+            ("--state", None),
+        ):
+            with (
+                self.subTest(option=option, value=value),
+                patch.object(
+                    self.task,
+                    "capture",
+                    side_effect=lambda *args, option=option, value=value: capture(
+                        *args, option=option, value=value
+                    ),
+                ),
+                self.assertRaises((ValueError, subprocess.CalledProcessError)),
+            ):
+                self.task.verify_remote_publication(
+                    self.job, self.origin, branch, head, self.env, merged=True
+                )
+
     # Merge failures/lost responses inspect authoritative state once, never retry or bypass the gates.
     def test_github_merge_rejection_cannot_succeed(self):
         for merged in (False, True):
@@ -671,7 +745,7 @@ class WorkerTests(WorkerFixture):
         self.sdk_credentials.assert_not_called()
         self.client_mock.assert_not_called()
 
-    # Stops at each failed stage without leaking its exception.
+    # A success control and each injected failure prove coordination and safe terminal reporting.
     def test_stage_failures_stop_coordination_and_final_success(self):
         stages = (
             "prepare_environment",
@@ -684,7 +758,7 @@ class WorkerTests(WorkerFixture):
             "publish_candidate",
             "merge_candidate",
         )
-        for failed in stages:
+        for failed in (*stages, None):
             calls = []
 
             def stage(name, calls=calls, failed=failed):
@@ -695,7 +769,8 @@ class WorkerTests(WorkerFixture):
                     return {
                         "prepare_environment": {},
                         "prepare_repository": (self.root, "branch"),
-                        "invoke_agent": [],
+                        "commit_candidate": "b" * 40,
+                        "invoke_agent": None,
                         "review_candidate": ("PASS", []),
                         "publish_candidate": {"number": 2},
                     }.get(name)
@@ -711,9 +786,13 @@ class WorkerTests(WorkerFixture):
                     patch("sys.stdin", io.StringIO(json.dumps(self.job)))
                 )
                 logs = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
-                self.assertEqual(self.task.main(), 1)
-                expected = list(stages[: stages.index(failed) + 1])
-                if failed in (
+                self.assertEqual(self.task.main(), 0 if failed is None else 1)
+                expected = (
+                    list(stages)
+                    if failed is None
+                    else list(stages[: stages.index(failed) + 1])
+                )
+                if failed is None or failed in (
                     "verify_review_unchanged",
                     "publish_candidate",
                     "merge_candidate",
@@ -723,7 +802,12 @@ class WorkerTests(WorkerFixture):
                     )
                 self.assertEqual(calls, expected)
                 self.assertNotIn("secret-value", logs.getvalue())
-                self.assertNotIn("Verified repository script", logs.getvalue())
+                if failed is None:
+                    self.assertIn("Verified repository script", logs.getvalue())
+                    self.assertNotIn("Worker failed", logs.getvalue())
+                else:
+                    self.assertIn("Worker failed: ValueError", logs.getvalue())
+                    self.assertNotIn("Verified repository script", logs.getvalue())
 
     # Fails an unavailable pinned baseline before any agent call or PR, protecting
     # the controlled-failure demonstration from unintended model use or publication.
@@ -873,27 +957,51 @@ class WorkerTests(WorkerFixture):
                         self.job, self.origin, branch, head, self.env
                     )
 
-    # Advancing the real target branch must not invalidate work descended from the pinned baseline.
-    def test_target_branch_can_advance_during_agent_work(self):
-        def agent(*args):
-            self.agent(*args)
-            if self.stages[-1] != "publish":
-                return
-            (self.origin / "target-only.txt").write_text("another change\n")
-            self.git("add", ".")
-            self.git("commit", "-m", "advance target")
-            target_head = self.git("rev-parse", "release").strip()
-            self.assertNotEqual(target_head, self.sha)
-            self.prs[0]["baseRefOid"] = target_head
-
+    # Check advancing-target compatibility at the publication gate using real divergent Git history.
+    def test_publication_accepts_advancing_target_with_pinned_baseline(self):
+        branch = "factory/task-test"
+        self.git("switch", "-c", branch)
+        (self.origin / "greeting.txt").write_text("hello world\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "candidate")
+        head = self.git("rev-parse", "HEAD").strip()
+        self.git("switch", "release")
+        (self.origin / "target-only.txt").write_text("another change\n")
+        self.git("add", ".")
+        self.git("commit", "-m", "advance target")
+        target_head = self.git("rev-parse", "HEAD").strip()
+        self.assertNotEqual(target_head, self.sha)
+        self.git("switch", branch)
+        self.git("remote", "add", "origin", str(self.origin))
+        self.prs = [
+            {
+                "number": 2,
+                "state": "OPEN",
+                "mergedAt": None,
+                "isCrossRepository": False,
+                "baseRefName": "release",
+                "baseRefOid": target_head,
+                "headRefName": branch,
+                "headRefOid": head,
+            }
+        ]
         with (
             patch.object(self.task, "capture", side_effect=self.external),
-            patch.object(self.task, "run_agent", side_effect=agent),
-            contextlib.redirect_stdout(io.StringIO()) as logs,
+            contextlib.redirect_stdout(io.StringIO()),
         ):
-            self.task.execute(self.job)
-        self.assertEqual(self.agent_calls, 4)
-        self.assertIn("Verified repository script", logs.getvalue())
+            pr = self.task.verify_completion(
+                self.job, self.origin, branch, head, self.env
+            )
+            self.assertEqual(pr["number"], 2)
+            self.assertEqual(pr["headRefOid"], head)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.task.verify_completion(
+                    {**self.job, "baseSha": target_head},
+                    self.origin,
+                    branch,
+                    head,
+                    self.env,
+                )
 
     # Real Git rejects an unrelated commit at the local gate without replaying the entire worker.
     def test_completion_requires_pinned_baseline_ancestry(self):
@@ -983,6 +1091,55 @@ class WorkerTests(WorkerFixture):
         self.assertIn("actual exit code 7", logs.getvalue())
         self.assertNotIn("session-token", logs.getvalue())
 
+    def test_invalid_target_branch_stops_before_scripts_or_agent(self):
+        with (
+            patch.dict(os.environ, {"PR_TARGET_BRANCH": "-invalid"}),
+            patch.object(self.task, "capture", side_effect=self.external),
+            patch.object(self.task, "run_agent") as agent,
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            self.task.execute(self.job)
+        agent.assert_not_called()
+
+    def test_unauthorized_job_stops_before_credentials(self):
+        with (
+            patch.object(self.task, "prepare_environment") as prepare,
+            self.assertRaises(ValueError),
+        ):
+            self.task.execute({**self.job, "repository": "example/other"})
+        prepare.assert_not_called()
+
+
+# Script gates need actual files/processes, but no Git history, SDK client or agent fixture.
+class ScriptGateTests(unittest.TestCase):
+    def setUp(self):
+        from src.worker import task
+
+        self.task = task
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.origin = self.root / "origin"
+        (self.origin / "scripts").mkdir(parents=True)
+        (self.origin / "greeting.txt").write_text("hello\n")
+        for name, content in (
+            ("setup", "#!/bin/sh\nprintf 'setup-passed\\n'\n"),
+            (
+                "verify",
+                "#!/bin/sh\nset -e\ntest -s greeting.txt\nprintf 'verify-passed\\n'\n",
+            ),
+        ):
+            script = self.origin / "scripts" / name
+            script.write_text(content)
+            script.chmod(0o755)
+        self.env = {**os.environ, "PR_TARGET_BRANCH": "release"}
+        self.job = {
+            "repository": "example/authorized-project",
+            "baseSha": "a" * 40,
+            "task": "Update the greeting",
+        }
+
     # Use real script files and execution, but omit repeated cloning/committing for the preparation failure matrix.
     def test_scripts_fail_before_agent_for_missing_nonexecutable_and_nonzero(self):
         repository = self.root / "repository"
@@ -1066,25 +1223,6 @@ class WorkerTests(WorkerFixture):
                     "Missing or non-executable repository script: ./scripts/verify",
                     logs.getvalue(),
                 )
-
-    def test_invalid_target_branch_stops_before_scripts_or_agent(self):
-        with (
-            patch.dict(os.environ, {"PR_TARGET_BRANCH": "-invalid"}),
-            patch.object(self.task, "capture", side_effect=self.external),
-            patch.object(self.task, "run_agent") as agent,
-            contextlib.redirect_stdout(io.StringIO()),
-            self.assertRaises(subprocess.CalledProcessError),
-        ):
-            self.task.execute(self.job)
-        agent.assert_not_called()
-
-    def test_unauthorized_job_stops_before_credentials(self):
-        with (
-            patch.object(self.task, "prepare_environment") as prepare,
-            self.assertRaises(ValueError),
-        ):
-            self.task.execute({**self.job, "repository": "example/other"})
-        prepare.assert_not_called()
 
 
 if __name__ == "__main__":

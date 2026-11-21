@@ -19,6 +19,9 @@ class TaskError(Exception):
 def lookup(data, path, context):
     if path.startswith("$$"):
         data, path = context, "$" + path[2:]
+    assert re.fullmatch(r"\$(?:\.[\w-]+|\['[^']+'\]|\[\d+\])*", path), (
+        f"Unsupported ASL path: {path}"
+    )
     for key, quoted, index in re.findall(r"\.([\w-]+)|\['([^']+)'\]|\[(\d+)\]", path):
         data = data[int(index) if index else key or quoted]
     return data
@@ -49,6 +52,20 @@ def parameters(value, data, context):
 
 
 def choice(rule, data, context):
+    unsupported = set(rule) - {
+        "Next",
+        "Condition",
+        "And",
+        "Or",
+        "Not",
+        "Variable",
+        "IsPresent",
+        "IsString",
+        "IsNumeric",
+        "StringEquals",
+        "NumericEquals",
+    }
+    assert not unsupported, f"Unsupported ASL choice fields: {sorted(unsupported)}"
     if "Condition" in rule:
         # Model only this predicate; the opt-in AWS test executes the real JSONata state.
         direct = (
@@ -94,7 +111,31 @@ def choice(rule, data, context):
     return value == rule.get("StringEquals", rule.get("NumericEquals"))
 
 
+# Simulate only the workflow's supported ASL subset; replies are instantaneous, so only Wait states advance time.
 def simulate(definition, replies, limit=100, job=None):
+    unsupported = set(definition) - {
+        "StartAt",
+        "States",
+        "TimeoutSeconds",
+        "Comment",
+        "Version",
+    }
+    assert not unsupported, f"Unsupported ASL definition fields: {sorted(unsupported)}"
+    supported_fields = {
+        "Task": {
+            "Resource",
+            "Parameters",
+            "ResultPath",
+            "Catch",
+            "TimeoutSeconds",
+            "Next",
+        },
+        "Pass": {"Parameters", "Result", "ResultPath", "Next"},
+        "Choice": {"Choices", "Default", "QueryLanguage"},
+        "Wait": {"Seconds", "Next"},
+        "Succeed": set(),
+        "Fail": {"Error", "Cause", "ErrorPath", "CausePath"},
+    }
     data = (
         job
         if job is not None
@@ -116,6 +157,23 @@ def simulate(definition, replies, limit=100, job=None):
     for _ in range(limit):
         step = definition["States"][state]
         kind = step["Type"]
+        assert kind in supported_fields, f"Unsupported ASL state type: {kind}"
+        unsupported = set(step) - supported_fields[kind] - {"Type", "Comment"}
+        assert not unsupported, (
+            f"Unsupported ASL fields in {state}: {sorted(unsupported)}"
+        )
+        if "Catch" in step:
+            assert len(step["Catch"]) == 1, "Unsupported ASL Catch alternatives"
+            catch = step["Catch"][0]
+            assert set(catch) == {"ErrorEquals", "ResultPath", "Next"} and catch[
+                "ErrorEquals"
+            ] == ["States.ALL"], "Unsupported ASL Catch semantics"
+        for path in [step.get("ResultPath", "$")] + [
+            catch["ResultPath"] for catch in step.get("Catch", [])
+        ]:
+            assert path in (None, "$") or re.fullmatch(r"\$\.[\w-]+", path), (
+                f"Unsupported ASL ResultPath: {path}"
+            )
         if kind in ("Succeed", "Fail"):
             if kind == "Fail" and "ErrorPath" in step:
                 # Fail paths must resolve on the shaped, token-free terminal state.
@@ -177,6 +235,62 @@ def entry_definition(definition):
         entry["States"][name].pop("Next")
         entry["States"][name]["End"] = True
     return entry
+
+
+class SimulatorTests(unittest.TestCase):
+    # Unsupported data shaping/control fields must fail rather than produce false success.
+    def test_unsupported_state_fields_fail_loudly(self):
+        for field, value in (
+            ("InputPath", "$.missing"),
+            ("OutputPath", "$.missing"),
+            ("ResultSelector", {"value.$": "$.missing"}),
+            ("Retry", [{"ErrorEquals": ["States.ALL"]}]),
+            (
+                "Catch",
+                [
+                    {
+                        "ErrorEquals": ["SpecificError"],
+                        "ResultPath": "$.failure",
+                        "Next": "Done",
+                    }
+                ],
+            ),
+            ("ResultPath", "$.nested.value"),
+        ):
+            definition = {
+                "StartAt": "Call",
+                "States": {
+                    "Call": {
+                        "Type": "Task",
+                        "Resource": "test-resource",
+                        "Parameters": {},
+                        "Next": "Done",
+                        field: value,
+                    },
+                    "Done": {"Type": "Succeed"},
+                },
+            }
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(AssertionError, field),
+            ):
+                simulate(definition, {"Call": [{}]})
+
+    # Reject unmodeled global language, predicate operators and path syntax instead of guessing.
+    def test_unsupported_definition_choice_and_path_fail_loudly(self):
+        with self.assertRaisesRegex(AssertionError, "QueryLanguage"):
+            simulate(
+                {
+                    "StartAt": "Done",
+                    "States": {"Done": {"Type": "Succeed"}},
+                    "QueryLanguage": "JSONata",
+                },
+                {},
+            )
+        with self.assertRaisesRegex(AssertionError, "NumericGreaterThan"):
+            choice({"Variable": "$.value", "NumericGreaterThan": 1}, {"value": 2}, {})
+        with self.assertRaisesRegex(AssertionError, "Unsupported ASL path"):
+            lookup({"value": [1]}, "$.value[*]", {})
 
 
 class WorkflowFixture(unittest.TestCase):

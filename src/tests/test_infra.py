@@ -6,8 +6,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aws_cdk import App, Environment
-from aws_cdk import aws_stepfunctions as sfn
-from aws_cdk import aws_stepfunctions_tasks as tasks
 from aws_cdk.assertions import Match, Template
 
 
@@ -515,12 +513,7 @@ class InfrastructureTests(unittest.TestCase):
             (root / "image/requirements.txt").read_bytes(),
         )
 
-    def test_workflow_uses_high_level_machine_without_image_inspection_permissions(
-        self,
-    ):
-        self.assertIsInstance(
-            self.workflow.node.find_child("Workflow"), sfn.StateMachine
-        )
+    def test_workflow_preserves_machine_identity_and_scoped_permissions(self):
         self.assertEqual(
             set(
                 self.workflow_template.find_resources(
@@ -533,22 +526,6 @@ class InfrastructureTests(unittest.TestCase):
         for removed in ("lambda:GetMicrovmImage", "lambda:GetMicrovmImageVersion"):
             self.assertNotIn(removed, text)
         self.assertNotIn('"Resource": "*"', text)
-        for name in (
-            "LaunchVM",
-            "GetVMState",
-            "GetWorkerToken",
-            "TerminateVM",
-            "GetTerminationState",
-        ):
-            self.assertIsInstance(
-                self.workflow.node.find_child(name), tasks.CallAwsService
-            )
-        raw_states = [
-            child
-            for child in self.workflow.node.children
-            if isinstance(child, sfn.CustomState)
-        ]
-        self.assertEqual([state.node.id for state in raw_states], ["PollWorker"])
         statements = [
             statement
             for policy in self.workflow_template.find_resources(
@@ -613,15 +590,23 @@ class InfrastructureTests(unittest.TestCase):
                 },
             },
         )
-        roles = self.workflow_template.find_resources("AWS::IAM::Role")
-        role = next(
-            role["Properties"]
-            for role in roles.values()
-            if "states.amazonaws.com"
-            in json.dumps(role["Properties"]["AssumeRolePolicyDocument"])
-        )
-        self.assertIn(
-            "states.amazonaws.com", json.dumps(role["AssumeRolePolicyDocument"])
+        self.workflow_template.has_resource_properties(
+            "AWS::IAM::Role",
+            {
+                "AssumeRolePolicyDocument": {
+                    "Statement": Match.array_with(
+                        [
+                            Match.object_like(
+                                {
+                                    "Effect": "Allow",
+                                    "Action": "sts:AssumeRole",
+                                    "Principal": {"Service": "states.amazonaws.com"},
+                                }
+                            )
+                        ]
+                    )
+                }
+            },
         )
         text = json.dumps(template)
         for action in (

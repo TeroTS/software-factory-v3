@@ -1,3 +1,4 @@
+import json
 import re
 import subprocess
 import tomllib
@@ -5,49 +6,93 @@ import unittest
 from pathlib import Path
 
 
+# Extract the repository's single-line/continued Dockerfile instructions, excluding comments and normalizing whitespace.
+def dockerfile_instructions(text):
+    source = "\n".join(
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ).replace("\\\n", " ")
+    return [
+        (keyword.upper(), " ".join(value.split()))
+        for line in source.splitlines()
+        for keyword, value in [line.split(maxsplit=1)]
+    ]
+
+
+class DockerfileInstructionTests(unittest.TestCase):
+    # Comments are not build instructions; continuation/spacing changes are not contract changes.
+    def test_only_active_instructions_are_checked(self):
+        self.assertEqual(
+            dockerfile_instructions(
+                "# ARG CODEX_VERSION=wrong\n"
+                "run echo ready \\\n"
+                "  # COPY secret /image\n"
+                "    && echo done\n\n"
+                " COPY   src/worker   /opt/factory/src/worker\n"
+            ),
+            [
+                ("RUN", "echo ready && echo done"),
+                ("COPY", "src/worker /opt/factory/src/worker"),
+            ],
+        )
+        self.assertEqual(dockerfile_instructions("# RUN install tools\n"), [])
+
+
+# These are source-contract checks; make preflight verifies the built runtime and permissions.
 class ImageRuntimeTests(unittest.TestCase):
-    # Keep versioned startup and the repository's python3 command on the selected
-    # runtime without modifying the interpreter used by operating-system packages.
-    def test_image_selects_python313_for_startup_and_repository_commands(self):
-        dockerfile = (
-            Path(__file__).resolve().parents[2] / "image/Dockerfile"
-        ).read_text()
-        self.assertIn("dnf install -y python3.13 ", dockerfile)
-        self.assertIn("ln -s /usr/bin/python3.13 /usr/local/bin/python3", dockerfile)
-        self.assertIn('CMD ["python3.13", "-m", "src.worker.server"]', dockerfile)
-        self.assertIn("COPY src/__init__.py /opt/factory/src/__init__.py", dockerfile)
-        self.assertIn("COPY src/worker /opt/factory/src/worker", dockerfile)
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[2]
+        self.instructions = dockerfile_instructions(
+            (self.root / "image/Dockerfile").read_text()
+        )
 
-    def test_image_installs_pinned_docker_for_factory_scripts(self):
-        root = Path(__file__).resolve().parents[2]
-        dockerfile = (root / "image/Dockerfile").read_text()
-        self.assertIn("ARG DOCKER_VERSION=29.9.3\n", dockerfile)
-        self.assertIn("ARG COMPOSE_VERSION=5.7.0\n", dockerfile)
-        self.assertIn("docker-${DOCKER_VERSION}.tgz", dockerfile)
-        self.assertIn("v${COMPOSE_VERSION}/docker-compose-linux-aarch64", dockerfile)
-        self.assertIn("groupadd docker", dockerfile)
-        self.assertIn("usermod -aG docker factory", dockerfile)
-        self.assertIn("HOME=/home/factory", dockerfile)
-        self.assertIn("USER root", dockerfile)
-        self.assertNotIn("AWS_REGION=", dockerfile)
-        self.assertNotIn("AWS_DEFAULT_REGION=", dockerfile)
-        self.assertNotIn("compose_experiment", dockerfile)
-        self.assertNotIn("compose_probe", dockerfile)
+    # Select one instruction kind without matching comments or unrelated Dockerfile directives.
+    def instruction(self, keyword):
+        return "\n".join(value for kind, value in self.instructions if kind == keyword)
 
-    # Keep Codex's default pin in a build argument used by the actual installation.
-    def test_image_installs_codex_at_build_argument_version(self):
-        dockerfile = (
-            Path(__file__).resolve().parents[2] / "image/Dockerfile"
-        ).read_text()
-        self.assertIn("ARG CODEX_VERSION=0.166.0\n", dockerfile)
-        self.assertIn('"@openai/codex@${CODEX_VERSION}"', dockerfile)
-
-    # Static policy is packaged separately from credentials and owned by root in the image.
-    def test_image_packages_factory_codex_policy(self):
-        root = Path(__file__).resolve().parents[2]
-        dockerfile = (root / "image/Dockerfile").read_text()
+    def test_image_declares_python313_startup_and_repository_commands(self):
+        self.assertIn("dnf install -y python3.13 ", self.instruction("RUN"))
         self.assertIn(
-            "COPY image/managed_config.toml /etc/codex/managed_config.toml", dockerfile
+            "ln -s /usr/bin/python3.13 /usr/local/bin/python3", self.instruction("RUN")
+        )
+        self.assertEqual(
+            json.loads(self.instruction("CMD")),
+            ["python3.13", "-m", "src.worker.server"],
+        )
+        self.assertIn(
+            ("COPY", "src/__init__.py /opt/factory/src/__init__.py"), self.instructions
+        )
+        self.assertIn(("COPY", "src/worker /opt/factory/src/worker"), self.instructions)
+
+    def test_image_declares_pinned_docker_for_factory_scripts(self):
+        self.assertIn(("ARG", "DOCKER_VERSION=29.9.3"), self.instructions)
+        self.assertIn(("ARG", "COMPOSE_VERSION=5.7.0"), self.instructions)
+        self.assertIn("docker-${DOCKER_VERSION}.tgz", self.instruction("RUN"))
+        self.assertIn(
+            "v${COMPOSE_VERSION}/docker-compose-linux-aarch64", self.instruction("RUN")
+        )
+        self.assertIn("groupadd docker", self.instruction("RUN"))
+        self.assertIn("usermod -aG docker factory", self.instruction("RUN"))
+        self.assertIn("HOME=/home/factory", self.instruction("ENV"))
+        self.assertEqual(self.instruction("USER"), "root")
+        source = "\n".join(value for _, value in self.instructions)
+        self.assertNotIn("AWS_REGION=", source)
+        self.assertNotIn("AWS_DEFAULT_REGION=", source)
+        self.assertNotIn("compose_experiment", source)
+        self.assertNotIn("compose_probe", source)
+
+    # Keep Codex's default pin in a build argument referenced by the installation instruction.
+    def test_image_declares_codex_at_build_argument_version(self):
+        self.assertIn(("ARG", "CODEX_VERSION=0.166.0"), self.instructions)
+        self.assertIn('"@openai/codex@${CODEX_VERSION}"', self.instruction("RUN"))
+
+    # Declare static policy packaging separately from credentials; preflight checks ownership.
+    def test_image_declares_factory_codex_policy(self):
+        root = self.root
+        self.assertIn(
+            ("COPY", "image/managed_config.toml /etc/codex/managed_config.toml"),
+            self.instructions,
         )
         self.assertIn(
             "!image/managed_config.toml", (root / ".dockerignore").read_text()
@@ -114,12 +159,16 @@ class ImageRuntimeTests(unittest.TestCase):
         )
         self.assertEqual(result.stdout.splitlines(), [excluded])
 
-    def test_image_installs_only_locked_runtime_dependencies(self):
-        root = Path(__file__).resolve().parents[2]
-        dockerfile = (root / "image/Dockerfile").read_text()
-        self.assertIn("python3.13-pip", dockerfile)
-        self.assertIn("COPY image/requirements.txt", dockerfile)
-        self.assertIn("python3.13 -m pip install --no-cache-dir -r", dockerfile)
+    def test_image_declares_only_locked_runtime_dependencies(self):
+        root = self.root
+        self.assertIn("python3.13-pip", self.instruction("RUN"))
+        self.assertIn(
+            ("COPY", "image/requirements.txt /opt/factory/image/requirements.txt"),
+            self.instructions,
+        )
+        self.assertIn(
+            "python3.13 -m pip install --no-cache-dir -r", self.instruction("RUN")
+        )
         lock = tomllib.loads((root / "uv.lock").read_text())
         versions = {package["name"]: package["version"] for package in lock["package"]}
         requirements = (root / "image/requirements.txt").read_text()

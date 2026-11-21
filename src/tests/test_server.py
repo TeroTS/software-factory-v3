@@ -18,6 +18,44 @@ JOB = {
 }
 
 
+class ParseJobTests(unittest.TestCase):
+    def setUp(self):
+        configuration = patch.dict(
+            os.environ,
+            {
+                "AUTHORIZED_REPOSITORY": JOB["repository"],
+                "PR_TARGET_BRANCH": "release",
+            },
+        )
+        configuration.start()
+        self.addCleanup(configuration.stop)
+
+    # Exercise authorization directly; this parser needs no HTTP server or process fixture.
+    def test_authorization_configuration_fails_closed(self):
+        envelope = {"microvmId": "test", "runHookPayload": json.dumps(JOB)}
+        for settings in (
+            {},
+            {"AUTHORIZED_REPOSITORY": JOB["repository"]},
+            {"AUTHORIZED_REPOSITORY": "../project", "PR_TARGET_BRANCH": "release"},
+            {"AUTHORIZED_REPOSITORY": "example/..", "PR_TARGET_BRANCH": "release"},
+            {"AUTHORIZED_REPOSITORY": JOB["repository"], "PR_TARGET_BRANCH": " "},
+        ):
+            with (
+                self.subTest(settings=settings),
+                patch.dict(os.environ, settings, clear=True),
+                self.assertRaisesRegex(ValueError, "authorization configuration"),
+            ):
+                parse_job(envelope)
+        for repository in (None, [], "example/other", "../project"):
+            with self.subTest(repository=repository), self.assertRaises(ValueError):
+                parse_job(
+                    {
+                        **envelope,
+                        "runHookPayload": json.dumps({**JOB, "repository": repository}),
+                    }
+                )
+
+
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
         configuration = patch.dict(
@@ -41,7 +79,12 @@ class LifecycleTests(unittest.TestCase):
         identity.start()
         self.addCleanup(identity.stop)
         self.server = make_server(self.runtime, ("127.0.0.1", 0))
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        # Avoid the default half-second shutdown wait while retaining real HTTP/thread coverage.
+        self.thread = threading.Thread(
+            target=self.server.serve_forever,
+            kwargs={"poll_interval": 0.01},
+            daemon=True,
+        )
         self.thread.start()
         self.addCleanup(self.close)
 
@@ -96,30 +139,6 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(
             parse_job({"microvmId": "test", "runHookPayload": json.dumps(JOB)}), JOB
         )
-
-    def test_authorization_configuration_fails_closed(self):
-        envelope = {"microvmId": "test", "runHookPayload": json.dumps(JOB)}
-        for settings in (
-            {},
-            {"AUTHORIZED_REPOSITORY": JOB["repository"]},
-            {"AUTHORIZED_REPOSITORY": "../project", "PR_TARGET_BRANCH": "release"},
-            {"AUTHORIZED_REPOSITORY": "example/..", "PR_TARGET_BRANCH": "release"},
-            {"AUTHORIZED_REPOSITORY": JOB["repository"], "PR_TARGET_BRANCH": " "},
-        ):
-            with (
-                self.subTest(settings=settings),
-                patch.dict(os.environ, settings, clear=True),
-                self.assertRaisesRegex(ValueError, "authorization configuration"),
-            ):
-                parse_job(envelope)
-        for repository in (None, [], "example/other", "../project"):
-            with self.subTest(repository=repository), self.assertRaises(ValueError):
-                parse_job(
-                    {
-                        **envelope,
-                        "runHookPayload": json.dumps({**JOB, "repository": repository}),
-                    }
-                )
 
     # Accepts one asynchronous job, rejects a duplicate launch, and preserves its
     # terminal result through termination as required by the stable status contract.
